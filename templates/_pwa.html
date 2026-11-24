@@ -1,0 +1,43 @@
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='icons/icon-192.png') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="{{ shop.short_name if shop is defined and shop else 'Barbearia' }}">
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+// Botão "Instalar app" (só na página inicial, e só quando o aparelho permite instalar)
+(function () {
+  if (location.pathname !== '/') return;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (standalone) return;
+  let adiado = null, fechado = false;
+  try { fechado = sessionStorage.getItem('pwa-fechado') === '1'; } catch (_) {}
+  if (fechado) return;
+  function barra(texto, acao) {
+    const d = document.createElement('div');
+    d.setAttribute('role', 'region'); d.setAttribute('aria-label', 'Instalar aplicativo');
+    d.style.cssText = 'position:fixed;left:1rem;right:5.5rem;bottom:1rem;z-index:60;display:flex;gap:.75rem;align-items:center;background:#110f0d;border:1px solid #d7a85b;color:#ede7dd;padding:.7rem .9rem;font:500 .8rem/1.3 system-ui,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.5)';
+    const t = document.createElement('span'); t.style.flex = '1'; t.textContent = texto; d.appendChild(t);
+    if (acao) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Instalar';
+      b.style.cssText = 'background:#d7a85b;color:#090706;border:0;padding:.55rem .9rem;font:700 .7rem system-ui;letter-spacing:.12em;text-transform:uppercase;cursor:pointer';
+      b.onclick = () => { d.remove(); acao(); }; d.appendChild(b);
+    }
+    const x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Fechar'); x.textContent = '×';
+    x.style.cssText = 'background:none;border:0;color:#938b7f;font-size:1.4rem;line-height:1;cursor:pointer';
+    x.onclick = () => { d.remove(); try { sessionStorage.setItem('pwa-fechado', '1'); } catch (_) {} };
+    d.appendChild(x); document.body.appendChild(d);
+  }
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); adiado = e;
+    barra('Instale o app para agendar mais rápido.', () => { adiado.prompt(); adiado = null; });
+  });
+  // iPhone/iPad (Safari) não tem o evento acima: mostra a dica manual
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !/crios|fxios/i.test(navigator.userAgent);
+  if (ios) window.addEventListener('load', () => setTimeout(() => barra('Para instalar: toque em Compartilhar e depois em "Adicionar à Tela de Início".'), 2500));
+})();
+</script>

@@ -10,6 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=Manrope:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='noir.css') }}?v=1">
+{% include '_pwa.html' %}
 </head>
 <body>
 <header class="nav">
@@ -66,19 +67,41 @@
       <p class="err" id="e-up" role="alert"></p>
       <button class="btn btn-gold btn-block" type="submit">Criar conta</button>
     </form>
+
+    <form id="f-g" hidden novalidate>
+      <p class="muted" style="font-size:.9rem;margin-bottom:1.25rem">Olá, <b id="g-nome"></b>! Falta só o seu WhatsApp para criar a conta.</p>
+      <p class="muted" style="font-size:.8rem;margin:-.6rem 0 1.25rem" id="g-email"></p>
+      <div class="field"><label class="lbl" for="gt">WhatsApp (com DDD)</label>
+        <input class="inp" id="gt" type="tel" inputmode="tel" autocomplete="tel" required placeholder="(12) 99999-9999"></div>
+      <label class="chk"><input id="gc" type="checkbox"><span>Li e aceito a <a href="/privacidade" target="_blank" rel="noopener">Política de Privacidade</a> e autorizo o uso dos meus dados para agendar e gerenciar meus horários.</span></label>
+      <p class="err" id="e-g" role="alert"></p>
+      <button class="btn btn-gold btn-block" type="submit">Criar conta</button>
+      <p style="margin-top:1.1rem;text-align:center"><button type="button" id="g-cancel" class="link-btn" style="letter-spacing:.1em;text-transform:none;font-weight:500;font-size:.8rem;color:var(--muted-fg);text-decoration:underline">Cancelar</button></p>
+    </form>
+
+    {% if google_client_id %}
+    <div id="g-box">
+      <div class="or"><span>ou</span></div>
+      <div id="g-btn"></div>
+      <p class="err" id="e-gb" role="alert" style="text-align:center"></p>
+      <p class="muted" style="font-size:.72rem;text-align:center;margin-top:.5rem">Ao entrar com o Google pela primeira vez numa conta que já existe, a senha antiga dela deixa de valer. Para voltar a usar senha, toque em “Esqueci minha senha”.</p>
+    </div>
+    {% endif %}
   </div>
 
   <p class="muted" style="margin-top:1.5rem;text-align:center;font-size:.8rem">Esqueceu a senha? {% if shop.wa_link %}<a class="link" href="{{ shop.wa_link }}" target="_blank" rel="noopener">Chame a barbearia no WhatsApp</a>{% else %}Fale com a barbearia{% endif %} para redefinir.</p>
 </main>
-<script>const NEXT = {{ next|tojson }}, CRIAR = {{ criar|tojson }};</script>
+<script>const NEXT = {{ next|tojson }}, CRIAR = {{ criar|tojson }}, GID = {{ google_client_id|tojson }};</script>
+{% if google_client_id %}<script src="https://accounts.google.com/gsi/client" async defer></script>{% endif %}
 {% raw %}
 <script>
 const $ = s => document.querySelector(s);
 const seguro = n => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.includes('\\')) ? n : '';
 let openedAt = Date.now();
 
+function gbox(v) { const b = $('#g-box'); if (b) b.hidden = !v; }
 function modo(up) {
-  $('#f-fg').hidden = true; document.querySelector('.tabs').hidden = false;
+  $('#f-fg').hidden = true; $('#f-g').hidden = true; gbox(true); document.querySelector('.tabs').hidden = false;
   $('#f-in').hidden = up; $('#f-up').hidden = !up;
   $('#t-in').setAttribute('aria-selected', String(!up)); $('#t-up').setAttribute('aria-selected', String(up));
   $('#e-in').textContent = $('#e-up').textContent = '';
@@ -120,7 +143,7 @@ $('#f-up').onsubmit = e => {
 };
 // recuperação de senha
 $('#b-fg').onclick = () => {
-  $('#f-in').hidden = true; $('#f-up').hidden = true; document.querySelector('.tabs').hidden = true;
+  $('#f-in').hidden = true; $('#f-up').hidden = true; gbox(false); document.querySelector('.tabs').hidden = true;
   $('#f-fg').hidden = false; $('#e-fg').textContent = ''; $('#ok-fg').hidden = true; $('#fg').value = $('#li').value; $('#fg').focus();
 };
 $('#b-back').onclick = () => modo(false);
@@ -138,6 +161,43 @@ $('#f-fg').onsubmit = async e => {
   } catch (_) { er.textContent = 'Falha de conexão. Tente de novo.'; }
   btn.disabled = false; btn.textContent = txt;
 };
+
+// ---- Login com Google
+let gToken = '';
+function iniciarGoogle() {
+  if (!GID || !window.google || !google.accounts || !$('#g-btn')) return;
+  google.accounts.id.initialize({client_id: GID, callback: onGoogle, ux_mode: 'popup', auto_select: false});
+  google.accounts.id.renderButton($('#g-btn'), {theme: 'filled_black', size: 'large', shape: 'rectangular', text: 'continue_with', locale: 'pt-BR',
+    width: Math.max(200, Math.min(340, ($('#g-box').clientWidth || 320)))});
+}
+window.onGoogleLibraryLoad = iniciarGoogle;
+if (window.google && window.google.accounts) iniciarGoogle();
+
+async function onGoogle(resp) {
+  const er = $('#e-gb'); er.textContent = '';
+  try {
+    const r = await fetch('/api/auth/google', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({credential: resp.credential})});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { er.textContent = j.error || 'Não foi possível entrar com o Google.'; return; }
+    if (j.signup) {                      // conta nova: pede só o WhatsApp
+      gToken = j.token;
+      $('#g-nome').textContent = j.nome || 'bem-vindo'; $('#g-email').textContent = j.email;
+      $('#f-in').hidden = $('#f-up').hidden = $('#f-fg').hidden = true; document.querySelector('.tabs').hidden = true; gbox(false);
+      $('#f-g').hidden = false; $('#e-g').textContent = ''; $('#gt').focus();
+      return;
+    }
+    location.href = seguro(NEXT) || (j.user && j.user.papel === 'barbeiro' ? '/admin' : '/minha-conta');
+  } catch (_) { er.textContent = 'Falha de conexão. Tente de novo.'; }
+}
+$('#f-g').onsubmit = e => {
+  e.preventDefault();
+  const er = $('#e-g');
+  if ($('#gt').value.replace(/\D/g, '').length < 10) { er.textContent = 'Informe um WhatsApp válido com DDD.'; return; }
+  if (!$('#gc').checked) { er.textContent = 'É necessário aceitar a Política de Privacidade.'; return; }
+  enviar(e.target, '/api/auth/google/complete', {token: gToken, telefone: $('#gt').value, consent: true}, er);
+};
+$('#g-cancel').onclick = () => { gToken = ''; modo(false); };
+
 if (CRIAR) modo(true);
 </script>
 {% endraw %}

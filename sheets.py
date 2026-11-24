@@ -27,7 +27,7 @@ SCHEMA = {
     "Horarios": ["barbeiro", "dia", "abre", "fecha", "almoco_ini", "almoco_fim"],
     "Folgas": ["barbeiro", "data", "inicio", "fim", "motivo"],
     # usuarios
-    "Usuarios": ["id", "nome", "email", "telefone", "senha_hash", "papel", "ativo", "consentimento", "criado_em"],
+    "Usuarios": ["id", "nome", "email", "telefone", "senha_hash", "papel", "ativo", "consentimento", "criado_em", "google"],
     # financeiro
     "Lancamentos": ["id", "data", "tipo", "categoria", "descricao", "valor", "forma_pgto",
                     "barbeiro", "origem", "criado_em"],

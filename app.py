@@ -769,7 +769,9 @@ start_sync()
 import sys  # noqa: E402
 import admin_panel  # noqa: E402
 import contas  # noqa: E402
+import pwa  # noqa: E402
 
+pwa.register(app, sys.modules[__name__])          # manifesto + service worker (ver pwa.py)
 contas.register(app, sys.modules[__name__])       # cadastro, login, minha conta (ver contas.py) — antes do painel
 admin_panel.register(app, sys.modules[__name__])  # painel /admin (ver admin_panel.py)
 

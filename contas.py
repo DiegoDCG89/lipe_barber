@@ -14,11 +14,15 @@ Recuperação de senha: (1) "Esqueci minha senha" envia um link por e-mail (prec
 emailer.py); (2) o barbeiro gera um link em Usuários > Link de senha e envia pelo WhatsApp (serve para contas só com
 telefone); (3) o barbeiro pode gerar uma senha temporária. O link é assinado, vale por tempo limitado e só funciona UMA
 vez (a assinatura inclui o hash da senha atual: ao trocar a senha, o link morre).
+Login com Google (opcional): defina GOOGLE_CLIENT_ID. O navegador recebe um "ID token" do Google e o servidor o confere no
+endpoint oficial (assinatura, validade, público = nosso Client ID, e-mail verificado). Conta nova pede só o WhatsApp.
 Acesso de emergência: login "admin" + variável ADMIN_PASSWORD (deixe vazia para desligar).
 Registrado no app.py: contas.register(app, <módulo do app>) — antes do admin_panel.
 """
 import hashlib
+import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -26,7 +30,9 @@ import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from urllib.parse import quote
+from urllib.error import HTTPError
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
 
 from flask import g, jsonify, redirect, render_template, request, session
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -57,6 +63,8 @@ def register(app, core):
     esqueci_ip, esqueci_email = defaultdict(deque), defaultdict(deque)
     dummy = []
     serializer = URLSafeTimedSerializer(app.secret_key, salt="redefinir-senha")
+    gserializer = URLSafeTimedSerializer(app.secret_key, salt="google-cadastro")
+    google_client_id = (os.environ.get("GOOGLE_CLIENT_ID") or "").strip()
 
     # ------------------------------------------------------------------ senhas
     def hash_senha(s):
@@ -233,7 +241,8 @@ def register(app, core):
         u, nxt = usuario_atual(), destino(request.args.get("next"))
         if u:
             return redirect(nxt or ("/admin" if u["papel"] == "barbeiro" else "/minha-conta"))
-        return render_template("entrar.html", shop=core.shop(), next=nxt, criar=bool(request.args.get("criar")))
+        return render_template("entrar.html", shop=core.shop(), next=nxt, criar=bool(request.args.get("criar")),
+                               google_client_id=google_client_id)
 
     @app.route("/login")
     def pagina_login_antiga():
@@ -335,6 +344,101 @@ def register(app, core):
         u["papel"] = papel_de(u)
         abrir_sessao(u)
         return jsonify(ok=True, user=publico(u))
+
+    # ------------------------------------------------------------------ API: login com Google
+    def garantir_coluna_usuarios(nome):
+        """Planilhas antigas não têm a coluna nova: cria o cabeçalho na hora (sem apagar nada)."""
+        header = core._cache_header("Usuarios")
+        if nome not in header:
+            core.get_backend().update_row("Usuarios", 1, list(header) + [nome])
+            core.invalidate("Usuarios")
+
+    def verificar_google(credential):
+        """Confere o ID token no endpoint oficial do Google e devolve {sub, email, nome}."""
+        if not isinstance(credential, str) or not (20 < len(credential) < 4096):
+            raise Erro("Login do Google inválido.", 401)
+        try:
+            with urlopen("https://oauth2.googleapis.com/tokeninfo?" + urlencode({"id_token": credential}), timeout=6) as r:
+                d = json.loads(r.read().decode("utf-8"))
+        except HTTPError:  # 400 = token inválido ou expirado
+            raise Erro("Login do Google inválido ou expirado. Tente de novo.", 401)
+        except Exception:
+            log.exception("google tokeninfo")
+            raise Erro("Não foi possível falar com o Google agora. Tente de novo em instantes.", 503)
+        email = str(d.get("email", "")).strip().lower()
+        if (d.get("aud") != google_client_id or d.get("iss") not in ("accounts.google.com", "https://accounts.google.com")
+                or str(d.get("email_verified")).lower() != "true" or not email or not d.get("sub")
+                or core.num(d.get("exp"), 0) < time.time()):
+            raise Erro("Login do Google inválido.", 401)
+        return {"sub": str(d["sub"]), "email": email, "nome": txt(d.get("name") or d.get("given_name") or "", 80)}
+
+    @route("/api/auth/google", login=False, methods=["POST"])
+    def entrar_google(_):
+        if not google_client_id:
+            raise Erro("O login com Google não está ativado.", 503)
+        if bloqueado(falhas_ip[ip()], 20):
+            raise Erro("Muitas tentativas. Aguarde 15 minutos e tente de novo.", 429)
+        try:
+            gd = verificar_google(body().get("credential"))
+        except Erro:
+            falhou(falhas_ip, ip())
+            raise
+        u = next((x for x in usuarios(True) if x.get("email", "").lower() == gd["email"]), None)
+        if not u:  # conta nova: falta só o WhatsApp (o servidor guarda os dados do Google num token assinado)
+            token = gserializer.dumps({"sub": gd["sub"], "email": gd["email"], "nome": gd["nome"]})
+            return jsonify(ok=True, signup=True, token=token, nome=gd["nome"], email=gd["email"])
+        if not core.is_active(u):
+            raise Erro("Esta conta está desativada. Fale com a barbearia.", 403)
+        vinculo = str(u.get("google", "")).strip()
+        if vinculo and vinculo != gd["sub"]:
+            raise Erro("Este e-mail está ligado a outra conta do Google. Entre com a senha.", 403)
+        if not vinculo:
+            # Primeira vez deste e-mail com o Google: vincula e troca a senha por uma aleatória. Assim, quem cadastrou
+            # o e-mail de outra pessoa antes (sem confirmar) não mantém acesso. Para usar senha de novo: "Esqueci minha senha".
+            garantir_coluna_usuarios("google")
+            novo_hash = hash_senha(secrets.token_urlsafe(32))
+            salvar(u["_row"], google=gd["sub"], senha_hash=novo_hash)
+            u = {**u, "senha_hash": novo_hash}
+        u = dict(u)
+        u["papel"] = papel_de(u)
+        abrir_sessao(u)
+        return jsonify(ok=True, user=publico(u))
+
+    @route("/api/auth/google/complete", login=False, methods=["POST"])
+    def google_completar(_):
+        j = body()
+        if j.get("consent") is not True:
+            raise Erro("É necessário aceitar a Política de Privacidade.")
+        try:
+            gd = gserializer.loads(str(j.get("token", "")), max_age=900)
+        except (BadSignature, SignatureExpired):
+            raise Erro("Sessão expirada. Toque em \"Continuar com o Google\" de novo.", 401)
+        if bloqueado(cadastros_ip[ip()], 5, 3600):
+            raise Erro("Muitos cadastros deste aparelho. Tente mais tarde.", 429)
+        tel, email = core.norm_phone(j.get("telefone")), norm_email(gd.get("email"))
+        if not tel:
+            raise Erro("Informe um WhatsApp válido com DDD.")
+        nome = txt(gd.get("nome"), 80) or email.split("@")[0]
+        agora = core.now()
+        novo = {"id": "u_" + secrets.token_hex(5), "nome": nome if len(nome) >= 2 else email.split("@")[0], "email": email,
+                "telefone": tel, "senha_hash": hash_senha(secrets.token_urlsafe(32)), "papel": "cliente", "ativo": "sim",
+                "consentimento": f"sim v{core.PRIVACY_VERSION} {agora.isoformat(timespec='seconds')}",
+                "criado_em": agora.isoformat(timespec="seconds"), "google": gd["sub"]}
+        with lock:
+            conflito(email, tel)
+            garantir_coluna_usuarios("google")
+            core.append_row("Usuarios", novo)
+            cadastros_ip[ip()].append(time.time())
+            iguais = [x for x in usuarios(True)
+                      if x.get("email", "").lower() == email or core.norm_phone(x.get("telefone")) == tel]
+            if len(iguais) > 1 and iguais[0]["id"] != novo["id"]:
+                minha = next(x for x in iguais if x["id"] == novo["id"])
+                core.get_backend().update_row("Usuarios", minha["_row"], [""] * len(core._cache_header("Usuarios")))
+                core.invalidate("Usuarios")
+                raise Erro("Este e-mail ou telefone já tem cadastro. Entre na sua conta.", 409)
+        novo["papel"] = "cliente"
+        abrir_sessao(novo)
+        return jsonify(ok=True, user=publico(novo)), 201
 
     @route("/api/auth/logout", login=False, methods=["POST"])
     def api_sair(_):
